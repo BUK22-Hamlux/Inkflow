@@ -6,7 +6,7 @@ const prisma = require("../lib/prisma");
 const router = express.Router();
 
 const createToken = (user) =>
-  jwt.sign({ userId: user.id, email: user.email }, process.env.JWT_SECRET, {
+  jwt.sign({ userId: user.id, email: user.email, role: user.role }, process.env.JWT_SECRET, {
     expiresIn: "7d",
   });
 
@@ -15,6 +15,8 @@ const toPublicUser = (user) => ({
   email: user.email,
   name: user.name,
   createdAt: user.createdAt,
+  aiCredits: user.aiCredits,
+  role: user.role,
 });
 
 router.post("/register", async (req, res) => {
@@ -69,7 +71,7 @@ router.post("/login", async (req, res) => {
     const user = await prisma.user.findUnique({
       where: { email: normalizedEmail },
     });
-    if (!user || !(await bcrypt.compare(password, user.password))) {
+    if (!user || user.disabledAt || !(await bcrypt.compare(password, user.password))) {
       return res.status(401).json({ error: "Email or password is incorrect." });
     }
 

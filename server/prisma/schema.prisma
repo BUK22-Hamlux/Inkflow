@@ -13,7 +13,11 @@ model User {
   password  String
   name      String?
   createdAt DateTime @default(now())
+  aiCredits Int      @default(0)
+  role      String   @default("user")
+  disabledAt DateTime?
   documents Document[]
+  aiCreditPurchases AiCreditPurchase[]
 }
 
 model Document {
@@ -30,4 +34,67 @@ model Document {
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, updatedAt])
+}
+
+model AiCreditPurchase {
+  id                    String   @id @default(cuid())
+  reference             String   @unique
+  credits               Int
+  amountKobo            Int
+  currency              String   @default("NGN")
+  status                String   @default("pending")
+  paystackTransactionId String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  paidAt                DateTime?
+  userId                String
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
+model AiCreditSettings {
+  id                   String   @id @default("global")
+  pricePerCreditKobo   Int      @default(20)
+  minimumCredits       Int      @default(1000)
+  maximumCredits       Int      @default(10000000)
+  updatedAt            DateTime @updatedAt
+  updatedBy            String?
+}
+
+model AiCreditInventory {
+  id               String   @id @default("global")
+  availableCredits Int      @default(0)
+  reservedCredits  Int      @default(0)
+  updatedAt        DateTime @updatedAt
+}
+
+model AiCreditLedger {
+  id                 String   @id @default(cuid())
+  userId             String?
+  actorUserId        String?
+  kind               String
+  userCreditsDelta   Int      @default(0)
+  availableDelta     Int      @default(0)
+  reservedDelta      Int      @default(0)
+  reference          String?
+  reason             String?
+  createdAt          DateTime @default(now())
+
+  @@unique([reference, kind])
+  @@index([userId, createdAt])
+  @@index([kind, createdAt])
+}
+
+model AdminAuditLog {
+  id           String   @id @default(cuid())
+  actorUserId  String
+  targetUserId String?
+  action       String
+  summary      String
+  createdAt    DateTime @default(now())
+
+  @@index([actorUserId, createdAt])
+  @@index([targetUserId, createdAt])
 }

@@ -6,7 +6,8 @@
   "type": "commonjs",
   "scripts": {
     "dev": "nodemon index.js",
-    "start": "node index.js"
+    "start": "node index.js",
+    "admin:seed": "node scripts/seedAdmin.js"
   },
   "dependencies": {
     "@prisma/client": "5.22.0",

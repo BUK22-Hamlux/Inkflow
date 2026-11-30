@@ -1,4 +1,4 @@
-const API_BASE_URL = "http://localhost:5000/api";
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000/api";
 const TOKEN_KEY = "inkflow_token";
 
 const request = async (path, { method = "GET", body, authenticated = false } = {}) => {
@@ -50,6 +50,42 @@ export const generateAiDraft = (prompt) =>
     body: { prompt },
     authenticated: true,
   });
+
+export const initializeAiCreditPurchase = (credits, expectedPricePerCreditKobo) =>
+  request("/payments/initialize", {
+    method: "POST",
+    body: { credits, expectedPricePerCreditKobo },
+    authenticated: true,
+  });
+
+export const verifyAiCreditPayment = (reference) =>
+  request(`/payments/verify/${encodeURIComponent(reference)}`, { authenticated: true });
+
+export const getAiCreditBalance = async () => {
+  const data = await request("/payments/balance", { authenticated: true });
+  return data.aiCredits;
+};
+
+export const getAiCreditConfig = () => request("/payments/config", { authenticated: true });
+
+export const adminLogin = (credentials) =>
+  request("/admin/auth/login", { method: "POST", body: credentials });
+
+export const getAdminOverview = () => request("/admin/overview", { authenticated: true });
+export const listAdminUsers = (params = {}) => {
+  const query = new URLSearchParams(params).toString();
+  return request(`/admin/users${query ? `?${query}` : ""}`, { authenticated: true });
+};
+export const updateAdminCreditSettings = (settings) =>
+  request("/admin/settings/credits", { method: "PUT", body: settings, authenticated: true });
+export const restockAdminCredits = (data) =>
+  request("/admin/inventory/restock", { method: "POST", body: data, authenticated: true });
+export const grantAdminCredits = (userId, data) =>
+  request(`/admin/users/${encodeURIComponent(userId)}/grant-credits`, { method: "POST", body: data, authenticated: true });
+export const setAdminUserDisabled = (userId, disabled) =>
+  request(`/admin/users/${encodeURIComponent(userId)}/status`, { method: "PATCH", body: { disabled }, authenticated: true });
+export const listAdminPurchases = () => request("/admin/purchases", { authenticated: true });
+export const listAdminAuditEntries = () => request("/admin/audit", { authenticated: true });
 
 export const listAccountDocuments = async () => {
   const data = await request("/documents", { authenticated: true });

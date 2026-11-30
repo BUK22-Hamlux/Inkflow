@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { AudioLines, Check, History, LoaderCircle, Mic, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AudioLines, Check, Coins, History, LoaderCircle, Mic, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import toast from "react-hot-toast";
+import AiCreditPurchaseModal from "../Modals/AiCreditPurchaseModal";
 import { useAuth } from "../../context/AuthContext";
 import { useEditorContext } from "../../context/EditorContext";
 import useDialog from "../../hooks/useDialog";
-import { generateAiDraft } from "../../lib/api";
+import { generateAiDraft, getAiCreditBalance, getAiCreditConfig, initializeAiCreditPurchase } from "../../lib/api";
 
 const escapeText = (text) => text
   .replaceAll("&", "&amp;")
@@ -32,7 +33,8 @@ const migrateHistory = (saved) => {
 };
 
 const AiAssistantPanel = ({ editor }) => {
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
+  const userId = user?.id;
   const { returnToWelcome, currentDocId } = useEditorContext();
   const { confirm } = useDialog();
   const selectionRef = useRef(null);
@@ -41,6 +43,7 @@ const AiAssistantPanel = ({ editor }) => {
   const interimRef = useRef("");
   const recognitionRef = useRef(null);
   const restartTimerRef = useRef(null);
+  const purchaseConfigRefreshRef = useRef(false);
   const shouldContinueListeningRef = useRef(false);
   const startRecognitionRef = useRef(null);
   const formRef = useRef(null);
@@ -50,6 +53,8 @@ const AiAssistantPanel = ({ editor }) => {
   const [history, setHistory] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
+  const [purchaseConfig, setPurchaseConfig] = useState(null);
   const [editingMessageId, setEditingMessageId] = useState(null);
   const [editingText, setEditingText] = useState("");
   const [interimTranscript, setInterimTranscript] = useState("");
@@ -60,6 +65,8 @@ const AiAssistantPanel = ({ editor }) => {
   const selectedConversation = history.find((item) => item.id === selectedId);
   const composerValue = [prompt, interimTranscript].filter(Boolean).join(" ");
   const hasComposerText = Boolean(composerValue.trim());
+  const aiCredits = Math.max(0, Number(user?.aiCredits) || 0);
+  const hasCreditBalance = Number.isInteger(user?.aiCredits);
 
   useEffect(() => {
     let savedHistory = [];
@@ -101,6 +108,54 @@ const AiAssistantPanel = ({ editor }) => {
       recognitionRef.current?.stop();
     };
   }, []);
+
+  useEffect(() => {
+    if (!userId) return undefined;
+    let isCurrent = true;
+    Promise.all([getAiCreditBalance(), getAiCreditConfig()])
+      .then(([aiCredits, config]) => {
+        if (!isCurrent) return;
+        updateUser({ aiCredits });
+        setPurchaseConfig(config);
+      })
+      .catch((error) => {
+        console.error("Could not refresh AI credits:", error.message);
+      });
+    return () => { isCurrent = false; };
+  }, [userId, updateUser]);
+
+  const refreshPurchaseConfig = useCallback(async () => {
+    if (purchaseConfigRefreshRef.current) return null;
+    purchaseConfigRefreshRef.current = true;
+    try {
+      const config = await getAiCreditConfig();
+      setPurchaseConfig(config);
+      return config;
+    } finally {
+      purchaseConfigRefreshRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!userId || !isPurchaseModalOpen) return undefined;
+    let isCurrent = true;
+    const refresh = () => refreshPurchaseConfig().catch((error) => {
+      if (isCurrent) console.error("Could not refresh AI credit pricing:", error.message);
+    });
+    const interval = window.setInterval(refresh, 5000);
+    const handleFocus = () => { refresh(); };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      isCurrent = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [userId, isPurchaseModalOpen, refreshPurchaseConfig]);
 
   startRecognitionRef.current = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -222,11 +277,38 @@ const AiAssistantPanel = ({ editor }) => {
       : null;
   };
 
+  const handlePurchaseProceed = async (credits, expectedPricePerCreditKobo) => {
+    try {
+      const result = await initializeAiCreditPurchase(credits, expectedPricePerCreditKobo);
+      if (!result.authorizationUrl) throw new Error("Paystack did not return a checkout link.");
+      localStorage.setItem(`inkflow_pending_ai_purchase:${userId}`, result.reference);
+      window.location.assign(result.authorizationUrl);
+    } catch (error) {
+      if (error.data?.config) setPurchaseConfig(error.data.config);
+      throw error;
+    }
+  };
+
+  const openPurchaseModal = async () => {
+    try {
+      await refreshPurchaseConfig();
+    } catch (error) {
+      toast.error(error.message || "Could not refresh current purchase settings.");
+    } finally {
+      setIsPurchaseModalOpen(true);
+    }
+  };
+
   const handleGenerate = async (event) => {
     event.preventDefault();
     const dictatedText = interimRef.current.trim();
     const requestedText = [promptRef.current.trim(), dictatedText].filter(Boolean).join(" ");
-    if (!user || !editor || !requestedText || isGenerating) return;
+    if (!user || !requestedText || isGenerating || !hasCreditBalance) return;
+    if (aiCredits < 1) {
+      openPurchaseModal();
+      return;
+    }
+    if (!editor) return;
 
     shouldContinueListeningRef.current = false;
     window.clearTimeout(restartTimerRef.current);
@@ -264,6 +346,7 @@ const AiAssistantPanel = ({ editor }) => {
 
     try {
       const result = await generateAiDraft(requestedText);
+      if (Number.isInteger(result.aiCredits)) updateUser({ aiCredits: result.aiCredits });
       const currentConversation = historyRef.current.find((item) => item.id === conversationId);
       if (!currentConversation) return;
       const responseMessage = {
@@ -281,7 +364,21 @@ const AiAssistantPanel = ({ editor }) => {
       };
       saveHistory(historyRef.current.map((item) => item.id === conversationId ? completedConversation : item));
     } catch (requestError) {
-      setError(requestError.message || "Could not create a response.");
+      if (requestError.status === 402) {
+        const restoredHistory = historyRef.current.flatMap((conversation) => {
+          if (conversation.id !== conversationId) return [conversation];
+          const messages = conversation.messages.filter((message) => message.id !== userMessage.id);
+          return messages.length ? [{ ...conversation, messages }] : [];
+        });
+        saveHistory(restoredHistory);
+        if (!restoredHistory.some((conversation) => conversation.id === conversationId)) setSelectedId(null);
+        promptRef.current = requestedText;
+        setPrompt(requestedText);
+        openPurchaseModal();
+        setError("");
+      } else {
+        setError(requestError.message || "Could not create a response.");
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -356,6 +453,11 @@ const AiAssistantPanel = ({ editor }) => {
           <span className="shrink-0 rounded border border-border-input px-1.5 py-0.5 text-[10px] font-semibold uppercase text-text-secondary">Mock</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          <span className="hidden text-[10px] text-text-muted sm:inline">{aiCredits} credits</span>
+          <button type="button" onClick={openPurchaseModal} aria-label="Buy AI credits" title="Buy AI credits" className="inline-flex h-9 items-center gap-1 rounded-md px-2 text-xs font-medium text-accent-primary hover:bg-accent-secondary">
+            <Coins size={16} aria-hidden="true" />
+            <span className="hidden sm:inline">Buy</span>
+          </button>
           <button type="button" onClick={handleNewChat} disabled={isGenerating} aria-label="Start a new conversation" title="New conversation" className="flex h-9 w-9 items-center justify-center rounded-md text-text-secondary hover:bg-accent-secondary disabled:opacity-50">
             <Plus size={18} aria-hidden="true" />
           </button>
@@ -444,7 +546,7 @@ const AiAssistantPanel = ({ editor }) => {
               >
                 {isListening ? <AudioLines size={18} className="animate-pulse" aria-hidden="true" /> : <Mic size={18} aria-hidden="true" />}
               </button>
-              <button type="submit" disabled={!hasComposerText || isGenerating || !editor || !user} aria-label="Send message" title="Send message" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent-primary text-text-on-accent hover:bg-accent-primary-hover disabled:cursor-not-allowed disabled:opacity-50">
+              <button type="submit" disabled={!hasComposerText || isGenerating || !editor || !user || !hasCreditBalance} aria-label="Send message" title={!hasCreditBalance ? "Checking AI credit balance" : "Send message"} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent-primary text-text-on-accent hover:bg-accent-primary-hover disabled:cursor-not-allowed disabled:opacity-50">
                 {isGenerating ? <LoaderCircle size={17} className="animate-spin" aria-hidden="true" /> : <Sparkles size={17} aria-hidden="true" />}
               </button>
             </div>
@@ -488,6 +590,7 @@ const AiAssistantPanel = ({ editor }) => {
           )}
         </>
       )}
+      {isPurchaseModalOpen && <AiCreditPurchaseModal config={purchaseConfig} onClose={() => setIsPurchaseModalOpen(false)} onProceed={handlePurchaseProceed} />}
     </div>
   );
 };
