@@ -21,6 +21,7 @@ app.use(express.json({
     if (req.originalUrl === "/api/payments/webhook") req.rawBody = Buffer.from(buffer);
   },
 }));
+app.get("/health", (req, res) => res.json({ status: "ok" }));
 app.use("/api/auth", authRoutes);
 app.use("/api/documents", documentRoutes);
 app.use("/api/ai", aiRoutes);
@@ -34,6 +35,6 @@ const reconciliationTimer = setInterval(() => {
 }, 60 * 1000);
 reconciliationTimer.unref();
 
-app.listen(port, () => {
+app.listen(port, "0.0.0.0", () => {
   console.log(`Inkflow API listening on port ${port}`);
 });
