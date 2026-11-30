@@ -44,6 +44,13 @@ export const register = (credentials) =>
 export const login = (credentials) =>
   request("/auth/login", { method: "POST", body: credentials });
 
+export const generateAiDraft = (prompt) =>
+  request("/ai/generate", {
+    method: "POST",
+    body: { prompt },
+    authenticated: true,
+  });
+
 export const listAccountDocuments = async () => {
   const data = await request("/documents", { authenticated: true });
   return data.documents;

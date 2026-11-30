@@ -116,14 +116,7 @@ const DocumentCard = ({ doc, onOpen, onDelete }) => {
 
           <button
             onClick={handleDelete}
-            className="
-              mt-1 w-6 h-6 rounded-md
-              flex items-center justify-center
-              text-text-muted hover:text-status-danger
-              hover:bg-status-danger-bg
-              transition-all duration-150
-              opacity-0 group-hover:opacity-100
-            "
+            className="mt-1 flex h-9 w-9 items-center justify-center rounded-md text-text-muted transition-all duration-150 hover:bg-status-danger-bg hover:text-status-danger md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
             aria-label={`Delete document: ${doc.title}`}
             title={`Delete "${doc.title}"`}
           >

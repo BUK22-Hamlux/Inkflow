@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import EditorLayout from "../layouts/EditorLayout";
 import EditorCanvas from "../components/Editor/EditorCanvas";
 import Toolbar from "../components/Toolbar/Toolbar";
@@ -6,7 +6,7 @@ import MobileToolbar from "../components/Toolbar/MobileToolbar";
 import MenuBar from "../components/MenuBar/MenuBar";
 import TableToolbar from "../components/Toolbar/TableToolbar";
 import ImageToolbar from "../components/Toolbar/ImageToolbar";
-import DocumentSettings from "../components/Sidebar/DocumentSettings";
+import EditorSidebar from "../components/Sidebar/EditorSidebar";
 import { useEditorContext } from "../context/EditorContext";
 import useWindowSize from "../hooks/useWindowSize";
 import useEditorState from "../hooks/useEditorState";
@@ -15,13 +15,18 @@ import ExportModal from "../components/Modals/ExportModal";
 import ShortcutsModal from "../components/Modals/ShortcutsModal";
 import AboutModal from "../components/Modals/AboutModal";
 import FindReplacePanel from "../components/Modals/FindReplacePanel";
+import SpeechToTextModal from "../components/Modals/SpeechToTextModal";
+import VoiceInputButton from "../components/Toolbar/VoiceInputButton";
 
 const EditorPage = () => {
+  const [speechSelection, setSpeechSelection] = useState(null);
+  const [activeSidebarTab, setActiveSidebarTab] = useState("assistant");
   const { isMobile } = useWindowSize();
   const {
     editor,
     appState,
     isSidebarOpen,
+    setIsSidebarOpen,
     currentDocId,
     currentTitle,
     pageSettings,
@@ -36,6 +41,15 @@ const EditorPage = () => {
     setIsFindReplaceOpen,
     setIsAboutModalOpen,
   } = useEditorContext();
+  const openVoiceInput = () => {
+    if (!editor || editor.isDestroyed) return;
+    const { from, to } = editor.state.selection;
+    setSpeechSelection({ from, to });
+  };
+  const openAiAssistant = () => {
+    setActiveSidebarTab("assistant");
+    setIsSidebarOpen(true);
+  };
   const isFocusMode = appState === "focusMode";
   const editorState = useEditorState(editor);
   const isInsideTable = editorState?.isInTable ?? false;
@@ -96,8 +110,10 @@ const EditorPage = () => {
           {isImageSelected && <ImageToolbar />}
         </div>
       )}
-      sidebar={!isFocusMode && isSidebarOpen ? <DocumentSettings /> : null}
+      sidebar={!isFocusMode && isSidebarOpen ? <EditorSidebar editor={editor} activeTab={activeSidebarTab} onTabChange={setActiveSidebarTab} onClose={() => setIsSidebarOpen(false)} /> : null}
+      onCloseSidebar={() => setIsSidebarOpen(false)}
       canvas={<EditorCanvas />}
+      floatingControl={<VoiceInputButton editor={editor} onOpen={openVoiceInput} onOpenAi={openAiAssistant} />}
       statusBar={
         <div className="h-full flex items-center px-4 text-xs text-text-secondary">
           Words: {wordCount} | Characters: {text.length}
@@ -108,6 +124,7 @@ const EditorPage = () => {
     {isShortcutsModalOpen && <ShortcutsModal onClose={() => setIsShortcutsModalOpen(false)} />}
     {isFindReplaceOpen && <FindReplacePanel editor={editor} onClose={() => setIsFindReplaceOpen(false)} />}
     {isAboutModalOpen && <AboutModal onClose={() => setIsAboutModalOpen(false)} />}
+    {speechSelection && <SpeechToTextModal editor={editor} selection={speechSelection} onClose={() => setSpeechSelection(null)} />}
     </>
   );
 };

@@ -12,9 +12,11 @@ import {
   TableProperties,
 } from "lucide-react";
 import Divider from "../UI/Divider";
+import useDialog from "../../hooks/useDialog";
 
 const TableToolbar = () => {
   const { editor } = useEditorContext();
+  const { confirm } = useDialog();
   const editorState = useEditorState(editor);
 
   // Only show when cursor is inside a table
@@ -124,10 +126,14 @@ const TableToolbar = () => {
       {btn(
         "Delete table",
         Trash2,
-        () => {
-          if (window.confirm("Delete this table?")) {
-            editor.chain().focus().deleteTable().run();
-          }
+        async () => {
+          const confirmed = await confirm({
+            title: "Delete table?",
+            description: "This removes the entire table and all of its contents from the document.",
+            confirmLabel: "Delete table",
+            variant: "danger",
+          });
+          if (confirmed) editor.chain().focus().deleteTable().run();
         },
         "Delete entire table",
       )}

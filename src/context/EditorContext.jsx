@@ -42,7 +42,9 @@ export const EditorProvider = ({ children }) => {
   const [currentTitle, setCurrentTitle] = useState("Untitled Document");
   const [initialContent, setInitialContent] = useState(null);
   const [editor, setEditorInstance] = useState(null);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
+    typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches
+  );
   const [pageSettings, setPageSettings] = useState(DEFAULT_PAGE_SETTINGS);
   const [documentStorage, setDocumentStorage] = useState("local");
   const syncingIds = useRef(new Set());

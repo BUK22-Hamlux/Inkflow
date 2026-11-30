@@ -325,6 +325,7 @@ const Toolbar = () => {
             onClick={() => handleCommand(item.action)}
           />
         ))}
+
     </nav>
   );
 };
