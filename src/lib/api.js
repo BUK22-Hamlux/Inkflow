@@ -1,10 +1,10 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000/api";
 const TOKEN_KEY = "inkflow_token";
 
-const request = async (path, { method = "GET", body, authenticated = false } = {}) => {
+const request = async (path, { method = "GET", body, authenticated = false, timeoutMs = 15000 } = {}) => {
   let response;
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 15000);
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     const headers = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -24,6 +24,7 @@ const request = async (path, { method = "GET", body, authenticated = false } = {
     if (error instanceof Error && error.message.startsWith("Please sign in")) {
       throw error;
     }
+    if (error.name === "AbortError") throw new Error("The request took too long. Please try again.");
     throw new Error("Cannot reach Inkflow. Check that the backend is running.");
   } finally {
     window.clearTimeout(timeout);
@@ -44,17 +45,26 @@ export const register = (credentials) =>
 export const login = (credentials) =>
   request("/auth/login", { method: "POST", body: credentials });
 
-export const generateAiDraft = (prompt) =>
+export const generateAiDraft = (prompt, messages) =>
   request("/ai/generate", {
     method: "POST",
-    body: { prompt },
+    body: { prompt, messages },
     authenticated: true,
+    timeoutMs: 65000,
   });
 
-export const initializeAiCreditPurchase = (credits, expectedPricePerCreditKobo) =>
+export const estimateAiUsage = (prompt, messages) =>
+  request("/ai/estimate", {
+    method: "POST",
+    body: { prompt, messages },
+    authenticated: true,
+    timeoutMs: 15000,
+  });
+
+export const initializeAiCreditPurchase = (credits, expectedPricePerCreditKobo, expectedUserId) =>
   request("/payments/initialize", {
     method: "POST",
-    body: { credits, expectedPricePerCreditKobo },
+    body: { credits, expectedPricePerCreditKobo, expectedUserId },
     authenticated: true,
   });
 
@@ -72,6 +82,7 @@ export const adminLogin = (credentials) =>
   request("/admin/auth/login", { method: "POST", body: credentials });
 
 export const getAdminOverview = () => request("/admin/overview", { authenticated: true });
+export const getAdminAiUsage = (days = 30) => request(`/admin/ai-usage?days=${days}`, { authenticated: true });
 export const listAdminUsers = (params = {}) => {
   const query = new URLSearchParams(params).toString();
   return request(`/admin/users${query ? `?${query}` : ""}`, { authenticated: true });

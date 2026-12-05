@@ -1,5 +1,14 @@
 {
-  "priceNaira": 0.2,
+  "priceNaira": 0.3,
+  "legacyPriceNaira": 0.2,
   "minimumCredits": 1000,
-  "maximumCredits": 10000000
+  "maximumCredits": 10000000,
+  "weightedTokensPerCredit": 100,
+  "outputTokenWeight": 5,
+  "inputUsdMicrosPerMillion": 1500000,
+  "outputUsdMicrosPerMillion": 7500000,
+  "targetMarginPercent": 20,
+  "paystackFeeBasisPoints": 150,
+  "fxFloorNgnPerUsdMilli": 1500000,
+  "fxBufferPercent": 8
 }

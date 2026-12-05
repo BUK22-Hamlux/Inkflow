@@ -18,6 +18,7 @@ model User {
   disabledAt DateTime?
   documents Document[]
   aiCreditPurchases AiCreditPurchase[]
+  aiGenerations AiGeneration[]
 }
 
 model Document {
@@ -59,6 +60,18 @@ model AiCreditSettings {
   pricePerCreditKobo   Int      @default(20)
   minimumCredits       Int      @default(1000)
   maximumCredits       Int      @default(10000000)
+  weightedTokensPerCredit Int    @default(100)
+  outputTokenWeight    Int      @default(5)
+  inputUsdMicrosPerMillion Int   @default(1500000)
+  outputUsdMicrosPerMillion Int  @default(7500000)
+  targetMarginPercent  Int      @default(20)
+  paystackFeeBasisPoints Int    @default(150)
+  fxFloorNgnPerUsdMilli Int      @default(1500000)
+  fxBufferPercent      Int      @default(8)
+  fxNgnPerUsdMilli     Int      @default(1500000)
+  fxRateUpdatedAt      DateTime?
+  fxRateSource         String?
+  billingVersion       Int      @default(1)
   updatedAt            DateTime @updatedAt
   updatedBy            String?
 }
@@ -97,4 +110,28 @@ model AdminAuditLog {
 
   @@index([actorUserId, createdAt])
   @@index([targetUserId, createdAt])
+}
+
+model AiGeneration {
+  id                   String   @id @default(cuid())
+  userId               String
+  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  model                String
+  status               String
+  inputTokens          Int      @default(0)
+  outputTokens         Int      @default(0)
+  thinkingTokens       Int      @default(0)
+  toolUseTokens        Int      @default(0)
+  creditsUsed          Int      @default(0)
+  providerCostKobo     Int      @default(0)
+  pricePerCreditKobo   Int
+  fxNgnPerUsdMilli     Int
+  inputUsdMicrosPerM   Int
+  outputUsdMicrosPerM  Int
+  durationMs           Int      @default(0)
+  createdAt            DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@index([status, createdAt])
 }

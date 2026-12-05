@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "nodemon index.js",
     "start": "node index.js",
-    "admin:seed": "node scripts/seedAdmin.js"
+    "admin:seed": "node scripts/seedAdmin.js",
+    "credits:convert": "node scripts/convertTokenCredits.js"
   },
   "dependencies": {
     "@prisma/client": "5.22.0",

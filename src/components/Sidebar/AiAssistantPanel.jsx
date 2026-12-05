@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AudioLines, Check, Coins, History, LoaderCircle, Mic, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { AudioLines, Check, Coins, Copy, History, LoaderCircle, Mic, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import toast from "react-hot-toast";
 import AiCreditPurchaseModal from "../Modals/AiCreditPurchaseModal";
 import { useAuth } from "../../context/AuthContext";
 import { useEditorContext } from "../../context/EditorContext";
 import useDialog from "../../hooks/useDialog";
-import { generateAiDraft, getAiCreditBalance, getAiCreditConfig, initializeAiCreditPurchase } from "../../lib/api";
+import { estimateAiUsage, generateAiDraft, getAiCreditBalance, getAiCreditConfig, initializeAiCreditPurchase } from "../../lib/api";
 
 const escapeText = (text) => text
   .replaceAll("&", "&amp;")
@@ -16,6 +16,8 @@ const escapeText = (text) => text
 const historyKey = (userId, documentId) => `inkflow-ai-history:${userId}:${documentId || "new"}`;
 const createId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 const preview = (value, length = 64) => value.length > length ? `${value.slice(0, length).trim()}…` : value;
+const INSERT_INTENT = /\b(write|draft|generate|create|compose|rewrite|revise|reword|expand|shorten|summari[sz]e|proofread|continue|finish|format|turn\s.+\sinto)\b/i;
+const REVISION_INTENT = /\b(make\s+(it|this|the\s+(draft|text|letter|email|paragraph))|change\s+(it|this|the\s+(draft|text|letter|email|paragraph))|can\s+you\s+(make|change|revise|edit|expand|shorten|add|remove|include|replace|continue|finish)|not\s+less\s+than|at\s+least\s+\d+\s+words|more\s+(formal|detailed|concise|professional)|shorter|longer)\b/i;
 
 const migrateHistory = (saved) => {
   if (!Array.isArray(saved)) return [];
@@ -30,6 +32,47 @@ const migrateHistory = (saved) => {
       { id: createId(), role: "assistant", content: item.response || "", mode: item.mode, accepted: Boolean(item.accepted), createdAt: item.createdAt },
     ],
   })).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+};
+
+const normalizeConversation = (conversation) => {
+  const messages = [];
+  let pendingUserMessage = null;
+  for (const message of conversation.messages || []) {
+    if (message.role === "user") {
+      pendingUserMessage = message;
+    } else {
+      if (pendingUserMessage) messages.push(pendingUserMessage);
+      messages.push(message);
+      pendingUserMessage = null;
+    }
+  }
+  return {
+    ...conversation,
+    messages,
+    pendingPrompt: pendingUserMessage?.content || conversation.pendingPrompt || "",
+  };
+};
+
+const isMessageInsertable = (messages, index) => {
+  const message = messages[index];
+  if (!message || message.role !== "assistant" || message.insertable === false) return false;
+  let userIndex = index - 1;
+  while (userIndex >= 0 && messages[userIndex].role !== "user") userIndex -= 1;
+  if (userIndex < 0) return false;
+  const promptText = messages[userIndex].content || "";
+  if (INSERT_INTENT.test(promptText)) return true;
+  if (!REVISION_INTENT.test(promptText)) return false;
+  let previousAssistantIndex = userIndex - 1;
+  while (previousAssistantIndex >= 0 && messages[previousAssistantIndex].role !== "assistant") previousAssistantIndex -= 1;
+  return previousAssistantIndex >= 0 && isMessageInsertable(messages, previousAssistantIndex);
+};
+
+const shouldOfferInsert = (promptText, contextMessages) => {
+  if (INSERT_INTENT.test(promptText)) return true;
+  if (!REVISION_INTENT.test(promptText)) return false;
+  let previousAssistantIndex = contextMessages.length - 1;
+  while (previousAssistantIndex >= 0 && contextMessages[previousAssistantIndex].role !== "assistant") previousAssistantIndex -= 1;
+  return previousAssistantIndex >= 0 && isMessageInsertable(contextMessages, previousAssistantIndex);
 };
 
 const AiAssistantPanel = ({ editor }) => {
@@ -50,6 +93,7 @@ const AiAssistantPanel = ({ editor }) => {
   const [prompt, setPrompt] = useState("");
   const [error, setError] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
+  const [generationEstimate, setGenerationEstimate] = useState("");
   const [history, setHistory] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -60,6 +104,7 @@ const AiAssistantPanel = ({ editor }) => {
   const [interimTranscript, setInterimTranscript] = useState("");
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState("");
+  const [copiedMessageId, setCopiedMessageId] = useState(null);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const storageKey = historyKey(user?.id || user?.email || "guest", currentDocId);
   const selectedConversation = history.find((item) => item.id === selectedId);
@@ -71,8 +116,9 @@ const AiAssistantPanel = ({ editor }) => {
   useEffect(() => {
     let savedHistory = [];
     try {
-      savedHistory = migrateHistory(JSON.parse(localStorage.getItem(storageKey) || "[]"));
-      if (JSON.stringify(savedHistory) !== localStorage.getItem(storageKey)) {
+      const storedHistory = localStorage.getItem(storageKey) || "[]";
+      savedHistory = migrateHistory(JSON.parse(storedHistory)).map(normalizeConversation);
+      if (JSON.stringify(savedHistory) !== storedHistory) {
         localStorage.setItem(storageKey, JSON.stringify(savedHistory));
       }
     } catch {
@@ -82,8 +128,9 @@ const AiAssistantPanel = ({ editor }) => {
     setHistory(savedHistory);
     setSelectedId(savedHistory[0]?.id || null);
     selectionRef.current = null;
-    setPrompt("");
-    promptRef.current = "";
+    const pendingPrompt = savedHistory[0]?.pendingPrompt || "";
+    setPrompt(pendingPrompt);
+    promptRef.current = pendingPrompt;
     setError("");
     setShowHistory(false);
     setEditingMessageId(null);
@@ -279,9 +326,10 @@ const AiAssistantPanel = ({ editor }) => {
 
   const handlePurchaseProceed = async (credits, expectedPricePerCreditKobo) => {
     try {
-      const result = await initializeAiCreditPurchase(credits, expectedPricePerCreditKobo);
+      const result = await initializeAiCreditPurchase(credits, expectedPricePerCreditKobo, userId);
       if (!result.authorizationUrl) throw new Error("Paystack did not return a checkout link.");
       localStorage.setItem(`inkflow_pending_ai_purchase:${userId}`, result.reference);
+      localStorage.setItem(`inkflow_ai_purchase_owner:${result.reference}`, userId);
       window.location.assign(result.authorizationUrl);
     } catch (error) {
       if (error.data?.config) setPurchaseConfig(error.data.config);
@@ -330,6 +378,7 @@ const AiAssistantPanel = ({ editor }) => {
     const updatedConversation = {
       ...baseConversation,
       updatedAt: timestamp,
+      pendingPrompt: "",
       messages: [...baseConversation.messages, userMessage],
     };
     const nextHistory = existingConversation
@@ -341,11 +390,20 @@ const AiAssistantPanel = ({ editor }) => {
     setPrompt("");
     promptRef.current = "";
     setError("");
+    setGenerationEstimate("");
     setIsGenerating(true);
     selectionRef.current = { from: editor.state.selection.from, to: editor.state.selection.to };
 
     try {
-      const result = await generateAiDraft(requestedText);
+      setGenerationEstimate("Estimating token use…");
+      const estimate = await estimateAiUsage(requestedText, updatedConversation.messages);
+      if (estimate.maxOutputTokens < 1) {
+        const insufficientBalance = new Error("Your balance cannot cover this prompt and a response. Add credits or shorten the conversation.");
+        insufficientBalance.status = 402;
+        throw insufficientBalance;
+      }
+      setGenerationEstimate(`Estimated ${estimate.estimatedCredits} credits for ~${estimate.estimatedOutputTokens} response tokens; final charge uses actual token counts.`);
+      const result = await generateAiDraft(requestedText, updatedConversation.messages);
       if (Number.isInteger(result.aiCredits)) updateUser({ aiCredits: result.aiCredits });
       const currentConversation = historyRef.current.find((item) => item.id === conversationId);
       if (!currentConversation) return;
@@ -354,6 +412,9 @@ const AiAssistantPanel = ({ editor }) => {
         role: "assistant",
         content: result.draft,
         mode: result.mode,
+        insertable: shouldOfferInsert(requestedText, updatedConversation.messages.slice(0, -1)),
+        creditsCharged: result.creditsCharged,
+        usage: result.usage,
         accepted: false,
         createdAt: new Date().toISOString(),
       };
@@ -364,23 +425,29 @@ const AiAssistantPanel = ({ editor }) => {
       };
       saveHistory(historyRef.current.map((item) => item.id === conversationId ? completedConversation : item));
     } catch (requestError) {
-      if (requestError.status === 402) {
+      const restoreFailedPrompt = () => {
         const restoredHistory = historyRef.current.flatMap((conversation) => {
           if (conversation.id !== conversationId) return [conversation];
           const messages = conversation.messages.filter((message) => message.id !== userMessage.id);
-          return messages.length ? [{ ...conversation, messages }] : [];
+          if (!existingConversation && messages.length === 0) return [];
+          return [{ ...conversation, messages, pendingPrompt: requestedText }];
         });
         saveHistory(restoredHistory);
         if (!restoredHistory.some((conversation) => conversation.id === conversationId)) setSelectedId(null);
         promptRef.current = requestedText;
         setPrompt(requestedText);
+      };
+      if (requestError.status === 402) {
+        restoreFailedPrompt();
         openPurchaseModal();
         setError("");
       } else {
+        restoreFailedPrompt();
         setError(requestError.message || "Could not create a response.");
       }
     } finally {
       setIsGenerating(false);
+      setGenerationEstimate("");
     }
   };
 
@@ -388,8 +455,8 @@ const AiAssistantPanel = ({ editor }) => {
     setSelectedId(conversation.id);
     setShowHistory(false);
     setEditingMessageId(null);
-    setPrompt("");
-    promptRef.current = "";
+    setPrompt(conversation.pendingPrompt || "");
+    promptRef.current = conversation.pendingPrompt || "";
     setError("");
     selectionRef.current = editor && !editor.isDestroyed
       ? { from: editor.state.selection.from, to: editor.state.selection.to }
@@ -432,6 +499,16 @@ const AiAssistantPanel = ({ editor }) => {
     toast.success("Response inserted into the document.");
   };
 
+  const handleCopyResponse = async (message) => {
+    try {
+      await navigator.clipboard.writeText(message.content);
+      setCopiedMessageId(message.id);
+      window.setTimeout(() => setCopiedMessageId((current) => current === message.id ? null : current), 1500);
+    } catch {
+      toast.error("Could not copy the response. Check your browser clipboard permissions.");
+    }
+  };
+
   const saveEditedMessage = () => {
     const timestamp = new Date().toISOString();
     saveHistory(historyRef.current.map((conversation) => conversation.id === selectedId
@@ -450,11 +527,11 @@ const AiAssistantPanel = ({ editor }) => {
         <div className="flex min-w-0 items-center gap-2">
           <Sparkles size={17} className="shrink-0 text-accent-primary" aria-hidden="true" />
           <h2 className="truncate text-sm font-semibold text-text-primary">{selectedConversation?.title ? preview(selectedConversation.title, 28) : "AI assistant"}</h2>
-          <span className="shrink-0 rounded border border-border-input px-1.5 py-0.5 text-[10px] font-semibold uppercase text-text-secondary">Mock</span>
+          <span className="shrink-0 rounded border border-border-input px-1.5 py-0.5 text-[10px] font-semibold uppercase text-text-secondary">Gemini</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <span className="hidden text-[10px] text-text-muted sm:inline">{aiCredits} credits</span>
-          <button type="button" onClick={openPurchaseModal} aria-label="Buy AI credits" title="Buy AI credits" className="inline-flex h-9 items-center gap-1 rounded-md px-2 text-xs font-medium text-accent-primary hover:bg-accent-secondary">
+          <button type="button" onClick={openPurchaseModal} aria-label="Buy Inkflow credits" title="Buy Inkflow credits" className="inline-flex h-9 items-center gap-1 rounded-md px-2 text-xs font-medium text-accent-primary hover:bg-accent-secondary">
             <Coins size={16} aria-hidden="true" />
             <span className="hidden sm:inline">Buy</span>
           </button>
@@ -475,9 +552,9 @@ const AiAssistantPanel = ({ editor }) => {
       ) : (
         <>
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-4" aria-label="Current AI conversation" aria-live="polite">
-            {selectedConversation?.messages.length ? selectedConversation.messages.map((message) => (
-              <div key={message.id} className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}>
-                <div className={`max-w-[92%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2.5 text-sm leading-6 ${message.role === "user" ? "rounded-br-sm bg-accent-primary text-text-on-accent" : "rounded-bl-sm border border-border-toolbar bg-editor text-text-primary"}`}>
+            {selectedConversation?.messages.length ? selectedConversation.messages.map((message, messageIndex) => (
+                <div key={message.id} className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}>
+                  <div className={`max-w-[92%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2.5 text-sm leading-6 ${message.role === "user" ? "rounded-br-sm bg-accent-primary text-text-on-accent" : "group rounded-bl-sm border border-border-toolbar bg-editor text-text-primary"}`}>
                   {editingMessageId === message.id ? (
                     <div>
                       <label htmlFor={`ai-edit-${message.id}`} className="sr-only">Edit assistant response</label>
@@ -489,12 +566,23 @@ const AiAssistantPanel = ({ editor }) => {
                       <p>{message.content}</p>
                       {message.role === "assistant" && (
                         <div className="mt-2 flex flex-wrap items-center justify-end gap-2 border-t border-border-toolbar/60 pt-2">
-                          {message.mode === "mock" && <span className="mr-auto text-[10px] uppercase text-text-muted">Demo response</span>}
-                          <button type="button" onClick={() => { setEditingMessageId(message.id); setEditingText(message.content); }} aria-label="Edit response" title="Edit response" className="inline-flex min-h-8 items-center gap-1 rounded-md px-2 text-xs text-text-secondary hover:bg-accent-secondary"><Pencil size={13} aria-hidden="true" /> Edit</button>
-                          <button type="button" onClick={() => handleInsert(message)} disabled={Boolean(message.accepted) || !selectionRef.current} className="inline-flex min-h-8 items-center gap-1 rounded-md bg-accent-primary px-2.5 text-xs font-medium text-text-on-accent hover:bg-accent-primary-hover disabled:cursor-not-allowed disabled:opacity-60">
-                            {message.accepted ? <Check size={13} aria-hidden="true" /> : null}
-                            {message.accepted ? "Inserted" : "Insert"}
+                          <span className="mr-auto text-[10px] text-text-muted">
+                            {message.usage
+                              ? `${message.creditsCharged} credits · ${message.usage.inputTokens} input + ${message.usage.outputTokens} output + ${message.usage.thinkingTokens} thinking tokens`
+                              : message.mode === "gemini" ? "Gemini response" : ""}
+                          </span>
+                          <button type="button" onClick={() => handleCopyResponse(message)} aria-label={copiedMessageId === message.id ? "Response copied" : "Copy response"} title={copiedMessageId === message.id ? "Copied" : "Copy response"} className="inline-flex h-8 w-8 items-center justify-center rounded-md text-text-secondary opacity-100 hover:bg-accent-secondary hover:text-accent-primary md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100">
+                            {copiedMessageId === message.id ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
                           </button>
+                          {isMessageInsertable(selectedConversation.messages, messageIndex) && (
+                            <>
+                              <button type="button" onClick={() => { setEditingMessageId(message.id); setEditingText(message.content); }} aria-label="Edit response" title="Edit response" className="inline-flex min-h-8 items-center gap-1 rounded-md px-2 text-xs text-text-secondary hover:bg-accent-secondary"><Pencil size={13} aria-hidden="true" /> Edit</button>
+                            <button type="button" onClick={() => handleInsert(message)} disabled={Boolean(message.accepted) || !selectionRef.current} className="inline-flex min-h-8 items-center gap-1 rounded-md bg-accent-primary px-2.5 text-xs font-medium text-text-on-accent hover:bg-accent-primary-hover disabled:cursor-not-allowed disabled:opacity-60">
+                              {message.accepted ? <Check size={13} aria-hidden="true" /> : null}
+                              {message.accepted ? "Inserted" : "Insert"}
+                            </button>
+                            </>
+                          )}
                         </div>
                       )}
                     </>
@@ -551,7 +639,7 @@ const AiAssistantPanel = ({ editor }) => {
               </button>
             </div>
             <div className="mt-1 flex items-center justify-between gap-2">
-              <span className="text-[10px] leading-4 text-text-muted" role={voiceError ? "alert" : undefined}>{voiceError || (isListening ? "Listening to your speech…" : "Demo mode: no Gemini or AI credits used.")}</span>
+              <span className="text-[10px] leading-4 text-text-muted" role={voiceError ? "alert" : "status"}>{voiceError || (isListening ? "Listening to your speech…" : isGenerating ? generationEstimate : "100 weighted token units = 1 Inkflow credit; output and thinking tokens count 5×.")}</span>
               <span className="shrink-0 text-[10px] text-text-muted">{composerValue.length}/4000</span>
             </div>
             {error && <p className="mt-2 text-sm text-red-600" role="alert">{error}</p>}

@@ -17,16 +17,19 @@ const AiCreditPurchaseModal = ({ onClose, onProceed, config }) => {
     ? config.pricePerCreditKobo / 100
     : AI_CREDIT_PRICE_NAIRA;
   const pricePerCreditKobo = config?.pricePerCreditKobo ?? Math.round(pricePerCredit * 100);
+  const billingReady = config?.billingVersion == null || config.billingVersion >= 2;
+  const pricingSafe = !Number.isInteger(config?.recommendedPricePerCreditKobo)
+    || pricePerCreditKobo >= config.recommendedPricePerCreditKobo;
   const [creditAmount, setCreditAmount] = useState(null);
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const amountValue = creditAmount ?? String(minimumCredits);
   const parsedAmount = Number(amountValue);
-  const isValidAmount = Number.isInteger(parsedAmount) && parsedAmount >= minimumCredits && parsedAmount <= maximumCredits && parsedAmount <= availableCredits;
+  const isValidAmount = billingReady && pricingSafe && Number.isInteger(parsedAmount) && parsedAmount >= minimumCredits && parsedAmount <= maximumCredits && parsedAmount <= availableCredits;
   const total = Number.isInteger(parsedAmount) && parsedAmount > 0 ? parsedAmount * pricePerCredit : 0;
 
   return (
-    <ModalShell title="Buy AI credits" onClose={onClose} width="max-w-md">
+    <ModalShell title="Buy Inkflow credits" onClose={onClose} width="max-w-md">
       <form onSubmit={async (event) => {
         event.preventDefault();
         if (!isValidAmount || isSubmitting) return;
@@ -40,17 +43,17 @@ const AiCreditPurchaseModal = ({ onClose, onProceed, config }) => {
         }
       }}>
         <p className="mb-4 text-sm leading-6 text-text-secondary">
-          Choose how many AI credits you want to purchase.
+          Choose how many Inkflow credits you want to purchase. Each credit covers 100 weighted token units; output and thinking tokens count five times as much as input tokens.
         </p>
         <label
           htmlFor="ai-credit-amount"
           className="mb-2 block text-sm font-medium text-text-primary"
         >
-          Number of credits
+          Number of Inkflow credits
         </label>
         {!isValidAmount && (
           <p className="text-xs text-red-700">
-            Minimum AI credit purchase is {minimumCredits.toLocaleString()} credits
+            Minimum purchase is {minimumCredits.toLocaleString()} Inkflow credits
           </p>
         )}
         <input
@@ -70,19 +73,21 @@ const AiCreditPurchaseModal = ({ onClose, onProceed, config }) => {
           autoFocus
         />
         <p className="mt-2 text-xs text-text-secondary">
-          1 AI credit = {formatNaira(pricePerCredit)}
+          1 Inkflow credit = {formatNaira(pricePerCredit)}
         </p>
         <p className="mt-1 text-xs text-text-secondary" aria-live="polite">
-          {availableCredits.toLocaleString()} credits available to purchase
+          {availableCredits.toLocaleString()} Inkflow credits available to purchase
         </p>
+        {!billingReady && <p className="mt-1 text-xs text-red-700" role="status">Credit balances are being converted. Purchases will reopen when the update is complete.</p>}
+        {!pricingSafe && <p className="mt-1 text-xs text-red-700" role="status">The credit price is being reviewed against current AI costs. Please try again later.</p>}
         {availableCredits < minimumCredits && (
           <p className="mt-1 text-xs text-text-secondary" role="status">
-            There is not enough platform credit reserve for the minimum purchase right now.
+            There is not enough platform Inkflow credit reserve for the minimum purchase right now.
           </p>
         )}
         {parsedAmount > availableCredits && (
           <p className="mt-1 text-xs text-red-700" role="alert">
-            You can purchase no more than the available {availableCredits.toLocaleString()} credits.
+            You can purchase no more than the available {availableCredits.toLocaleString()} Inkflow credits.
           </p>
         )}
 

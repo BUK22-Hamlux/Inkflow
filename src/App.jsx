@@ -13,6 +13,26 @@ import { verifyAiCreditPayment } from "./lib/api";
 import toast from "react-hot-toast";
 
 const pendingPaymentKey = (userId) => `inkflow_pending_ai_purchase:${userId}`;
+const pendingPaymentOwnerKey = (reference) => `inkflow_ai_purchase_owner:${reference}`;
+const unmatchedPaymentKey = "inkflow_pending_ai_purchase_unmatched";
+
+const clearPaymentCallback = (url) => {
+  url.searchParams.delete("payment");
+  url.searchParams.delete("reference");
+  url.searchParams.delete("trxref");
+  const query = url.searchParams.toString();
+  window.history.replaceState(window.history.state, "", `${url.pathname}${query ? `?${query}` : ""}${url.hash}`);
+};
+
+const clearStoredPaymentReference = (reference) => {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith("inkflow_pending_ai_purchase:") && localStorage.getItem(key) === reference) {
+      localStorage.removeItem(key);
+    }
+  }
+  if (localStorage.getItem(unmatchedPaymentKey) === reference) localStorage.removeItem(unmatchedPaymentKey);
+  localStorage.removeItem(pendingPaymentOwnerKey(reference));
+};
 
 const AppContent = () => {
   const { appState } = useEditorContext();
@@ -25,18 +45,37 @@ const AppContent = () => {
     let isCurrent = true;
     let pendingNoticeShown = false;
     const checkPayment = async (showStatus = false) => {
-      if (!userId || paymentCheckRef.current) return;
       const url = new URL(window.location.href);
       const callbackReference = url.searchParams.get("reference") || url.searchParams.get("trxref");
       let reference = callbackReference;
-      const storageKey = pendingPaymentKey(userId);
       try {
-        if (reference) localStorage.setItem(storageKey, reference);
-        else reference = localStorage.getItem(storageKey);
+        if (!reference && userId) reference = localStorage.getItem(pendingPaymentKey(userId));
+        if (!reference) reference = localStorage.getItem(unmatchedPaymentKey);
       } catch {
-        reference = callbackReference;
+        if (!reference) return;
       }
       if (!reference) return;
+
+      const storageKey = userId ? pendingPaymentKey(userId) : null;
+      let purchaseOwnerId = null;
+      try {
+        purchaseOwnerId = localStorage.getItem(pendingPaymentOwnerKey(reference));
+        if (purchaseOwnerId && purchaseOwnerId !== userId) {
+          localStorage.setItem(pendingPaymentKey(purchaseOwnerId), reference);
+          if (storageKey && localStorage.getItem(storageKey) === reference) localStorage.removeItem(storageKey);
+          if (localStorage.getItem(unmatchedPaymentKey) === reference) localStorage.removeItem(unmatchedPaymentKey);
+          if (callbackReference || url.searchParams.get("payment") === "return") clearPaymentCallback(url);
+          if (showStatus) {
+            toast(userId
+              ? "This checkout belongs to the account that started it. Sign in to that account to confirm the credits."
+              : "Payment return saved. Sign in to the account that started checkout to confirm the credits.");
+          }
+          return;
+        }
+      } catch {
+        purchaseOwnerId = null;
+      }
+      if (!userId || !storageKey || paymentCheckRef.current) return;
 
       paymentCheckRef.current = true;
       try {
@@ -44,10 +83,10 @@ const AppContent = () => {
         if (!isCurrent) return;
         if (result.credited) {
           updateUser({ aiCredits: result.aiCredits });
-          toast.success(`${result.creditsAdded.toLocaleString()} AI credits added to your account.`);
-          localStorage.removeItem(storageKey);
+          toast.success(`${result.creditsAdded.toLocaleString()} Inkflow credits added to your account.`);
+          clearStoredPaymentReference(reference);
         } else if (["abandoned", "failed", "reversed", "timeout"].includes(result.status)) {
-          localStorage.removeItem(storageKey);
+          clearStoredPaymentReference(reference);
           toast.error(result.status === "abandoned"
             ? "Payment canceled. No credits were added, and the reserved stock has been returned."
             : `Payment ${result.status}. No credits were added, and the reserved stock has been returned.`);
@@ -56,14 +95,13 @@ const AppContent = () => {
           toast("Paystack still reports this payment as pending. Credits remain reserved while Inkflow checks the status.");
         }
       } catch (error) {
-        if (isCurrent && showStatus) toast.error(error.message || "Could not verify your payment yet.");
+        if (error.status === 404) {
+          localStorage.setItem(unmatchedPaymentKey, reference);
+          if (isCurrent && showStatus) toast("This payment reference belongs to a different account. Sign in to the account that started checkout; the reference has been kept.");
+        } else if (isCurrent && showStatus) toast.error(error.message || "Could not verify your payment yet.");
       } finally {
         if (isCurrent && (callbackReference || url.searchParams.get("payment") === "return")) {
-          url.searchParams.delete("payment");
-          url.searchParams.delete("reference");
-          url.searchParams.delete("trxref");
-          const query = url.searchParams.toString();
-          window.history.replaceState(window.history.state, "", `${url.pathname}${query ? `?${query}` : ""}${url.hash}`);
+          clearPaymentCallback(url);
         }
         paymentCheckRef.current = false;
       }

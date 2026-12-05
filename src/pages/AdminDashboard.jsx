@@ -5,6 +5,7 @@ import { useAuth } from "../context/AuthContext";
 import useDialog from "../hooks/useDialog";
 import {
   getAdminOverview,
+  getAdminAiUsage,
   grantAdminCredits,
   listAdminAuditEntries,
   listAdminPurchases,
@@ -37,6 +38,8 @@ const AdminDashboard = () => {
   const { prompt, confirm } = useDialog();
   const [activeTab, setActiveTab] = useState("overview");
   const [overview, setOverview] = useState(null);
+  const [aiUsage, setAiUsage] = useState(null);
+  const [usageDays, setUsageDays] = useState(30);
   const [users, setUsers] = useState([]);
   const [purchases, setPurchases] = useState([]);
   const [auditEntries, setAuditEntries] = useState([]);
@@ -72,6 +75,9 @@ const AdminDashboard = () => {
     setError("");
     try {
       const requests = [refreshOverview()];
+      if (activeTab === "overview") {
+        requests.push(getAdminAiUsage(usageDays).then(setAiUsage));
+      }
       if (activeTab === "users") requests.push(refreshUsers());
       if (activeTab === "payments") {
         requests.push(listAdminPurchases().then((result) => setPurchases(result.purchases)));
@@ -85,7 +91,7 @@ const AdminDashboard = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [activeTab, refreshOverview, refreshUsers]);
+  }, [activeTab, refreshOverview, refreshUsers, usageDays]);
 
   useEffect(() => { loadTab(); }, [loadTab]);
 
@@ -125,11 +131,11 @@ const AdminDashboard = () => {
 
   const handleGrant = async (targetUser) => {
     const values = await prompt({
-      title: "Grant AI credits",
+      title: "Grant Inkflow credits",
       description: `Credits will move from the platform reserve to ${targetUser.email}. This action is recorded in the admin ledger.`,
       confirmLabel: "Grant credits",
       fields: [
-        { name: "credits", label: "Credits", type: "number", placeholder: "Whole number" },
+        { name: "credits", label: "Inkflow credits", type: "number", placeholder: "Whole number" },
         { name: "reason", label: "Reason", type: "textarea", placeholder: "Add an audit reason", rows: 3 },
       ],
     });
@@ -211,7 +217,7 @@ const AdminDashboard = () => {
                 <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Account metrics">
                   {[
                     ["Registered users", overview.users.total.toLocaleString(), Users],
-                    ["User credits held", overview.users.creditsHeld.toLocaleString(), Coins],
+                    ["User Inkflow credits", overview.users.creditsHeld.toLocaleString(), Coins],
                     ["Reserve available", overview.inventory.availableCredits.toLocaleString(), PackagePlus],
                     ["Reserve reserved", overview.inventory.reservedCredits.toLocaleString(), CreditCard],
                   ].map(([label, value, Icon]) => (
@@ -225,29 +231,75 @@ const AdminDashboard = () => {
                   ))}
                 </section>
 
+                <section className="mt-7 border-t border-border-toolbar pt-4" aria-labelledby="ai-usage-heading">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 id="ai-usage-heading" className="text-sm font-semibold">AI usage and provider cost</h2>
+                      <p className="mt-1 text-xs text-text-secondary">Final token counts from completed Gemini generations.</p>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-text-secondary">
+                      Period
+                      <select value={usageDays} onChange={(event) => setUsageDays(Number(event.target.value))} className="h-9 rounded-md border border-border-input bg-editor px-2 text-text-primary">
+                        <option value={7}>7 days</option><option value={30}>30 days</option><option value={90}>90 days</option>
+                      </select>
+                    </label>
+                  </div>
+                  {aiUsage && (
+                    <>
+                      <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                        {[
+                          ["Generations", aiUsage.totals.generations.toLocaleString()],
+                          ["Credits consumed", aiUsage.totals.creditsUsed.toLocaleString()],
+                          ["Estimated provider cost", formatNaira(aiUsage.totals.providerCostKobo)],
+                          ["Input / output tokens", `${(aiUsage.totals.inputTokens + aiUsage.totals.toolUseTokens).toLocaleString()} / ${(aiUsage.totals.outputTokens + aiUsage.totals.thinkingTokens).toLocaleString()}`],
+                        ].map(([label, value]) => <div key={label} className="border-b border-border-toolbar px-3 py-3 sm:rounded-md sm:border sm:bg-modal"><p className="text-xs text-text-secondary">{label}</p><p className="mt-1 text-base font-semibold tabular-nums">{value}</p></div>)}
+                      </div>
+                      <div className="mt-4 flex h-28 items-end gap-1 border-b border-border-toolbar px-1" role="img" aria-label={`Daily consumed Inkflow credits over the last ${aiUsage.days} days`}>
+                        {aiUsage.daily.map((day) => {
+                          const max = Math.max(1, ...aiUsage.daily.map((entry) => entry.creditsUsed));
+                          const height = day.creditsUsed ? Math.max(4, (day.creditsUsed / max) * 100) : 0;
+                          return <div key={day.day} className="group relative flex h-full min-w-0 flex-1 items-end" title={`${day.day}: ${day.creditsUsed} credits, ${formatNaira(day.providerCostKobo)}`}>
+                            <div className="w-full rounded-t-sm bg-accent-primary/80" style={{ height: `${height}%` }} />
+                          </div>;
+                        })}
+                      </div>
+                      <div className="mt-4 overflow-x-auto">
+                        <table className="w-full min-w-[640px] text-left text-xs">
+                          <thead className="border-b border-border-toolbar text-text-secondary"><tr><th className="py-2 pr-3 font-medium">Time</th><th className="py-2 pr-3 font-medium">Account</th><th className="py-2 pr-3 font-medium">Input / output + thinking</th><th className="py-2 pr-3 font-medium">Credits</th><th className="py-2 font-medium">Provider cost</th></tr></thead>
+                          <tbody>{aiUsage.recent.map((entry) => <tr key={entry.id} className="border-b border-border-toolbar/60"><td className="py-2 pr-3 text-text-secondary">{formatDate(entry.createdAt)}</td><td className="py-2 pr-3">{entry.user.email}</td><td className="py-2 pr-3 tabular-nums">{(entry.inputTokens + entry.toolUseTokens).toLocaleString()} / {(entry.outputTokens + entry.thinkingTokens).toLocaleString()}</td><td className="py-2 pr-3 tabular-nums">{entry.creditsUsed.toLocaleString()}</td><td className="py-2">{formatNaira(entry.providerCostKobo)}</td></tr>)}{!aiUsage.recent.length && <tr><td colSpan="5" className="py-6 text-center text-text-secondary">No completed AI generations in this period.</td></tr>}</tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+                </section>
+
                 <section className="mt-7 grid gap-7 xl:grid-cols-2">
                   <form onSubmit={handleSettingsSave} className="space-y-4 border-t border-border-toolbar pt-4">
                     <div>
-                      <h2 className="text-sm font-semibold">Credit pricing and limits</h2>
+                      <h2 className="text-sm font-semibold">Inkflow credit pricing and limits</h2>
                       <p className="mt-1 text-xs text-text-secondary">Changes apply to new checkouts. Existing pending purchases keep their original price.</p>
+                      {overview.settings.billingVersion < 2 && <p className="mt-1 text-xs text-status-danger">The token-credit conversion has not been run. Pricing changes and AI generation remain paused until it is complete.</p>}
+                      <p className="mt-1 text-xs text-text-secondary">USD/NGN reference: ₦{overview.settings.fxNgnPerUsd?.toLocaleString("en-NG")} per USD · {overview.settings.fxRateSource}</p>
+                      {Number.isInteger(overview.settings.recommendedPricePerCreditKobo) && <p className="mt-1 text-xs text-text-secondary">Suggested minimum for the configured margin: ₦{(overview.settings.recommendedPricePerCreditKobo / 100).toFixed(2)} per credit.</p>}
                     </div>
                     <label className="block text-xs font-medium text-text-secondary">
-                      Price per AI credit (NGN)
+                      Price per Inkflow credit (NGN)
                       <input type="number" min="0.01" step="0.01" required value={settingsForm.priceNaira} onChange={(event) => setSettingsForm({ ...settingsForm, priceNaira: event.target.value })} className="mt-1.5 h-10 w-full rounded-md border border-border-input bg-editor px-3 text-sm text-text-primary outline-none focus:border-accent-primary" />
                     </label>
+                    <button type="button" onClick={() => setSettingsForm({ ...settingsForm, priceNaira: (overview.settings.recommendedPricePerCreditKobo / 100).toFixed(2) })} disabled={!Number.isInteger(overview.settings.recommendedPricePerCreditKobo)} className="min-h-8 rounded-md border border-border-input px-3 text-xs text-text-primary hover:bg-accent-secondary disabled:opacity-50">Use suggested price</button>
                     <div className="grid grid-cols-2 gap-3">
                       <label className="block text-xs font-medium text-text-secondary">Minimum purchase<input type="number" min="1" step="1" required value={settingsForm.minimumCredits} onChange={(event) => setSettingsForm({ ...settingsForm, minimumCredits: event.target.value })} className="mt-1.5 h-10 w-full rounded-md border border-border-input bg-editor px-3 text-sm text-text-primary outline-none focus:border-accent-primary" /></label>
                       <label className="block text-xs font-medium text-text-secondary">Maximum purchase<input type="number" min="1" step="1" required value={settingsForm.maximumCredits} onChange={(event) => setSettingsForm({ ...settingsForm, maximumCredits: event.target.value })} className="mt-1.5 h-10 w-full rounded-md border border-border-input bg-editor px-3 text-sm text-text-primary outline-none focus:border-accent-primary" /></label>
                     </div>
-                    <button type="submit" disabled={isSaving} className="min-h-9 rounded-md bg-accent-primary px-4 text-xs font-semibold text-text-on-accent hover:bg-accent-primary-hover disabled:opacity-50">Save pricing</button>
+                    <button type="submit" disabled={isSaving || overview.settings.billingVersion < 2} className="min-h-9 rounded-md bg-accent-primary px-4 text-xs font-semibold text-text-on-accent hover:bg-accent-primary-hover disabled:opacity-50">Save pricing</button>
                   </form>
 
                   <form onSubmit={handleRestock} className="space-y-4 border-t border-border-toolbar pt-4">
                     <div>
                       <h2 className="text-sm font-semibold">Restock platform reserve</h2>
-                      <p className="mt-1 text-xs text-text-secondary">Record credits you have acquired for resale. This increases the internal reserve and is audit logged.</p>
+                      <p className="mt-1 text-xs text-text-secondary">Record Inkflow credits acquired for resale. This increases the internal reserve and is audit logged.</p>
                     </div>
-                    <label className="block text-xs font-medium text-text-secondary">Credits to add<input type="number" min="1" max="10000000" step="1" required value={restockForm.credits} onChange={(event) => setRestockForm({ ...restockForm, credits: event.target.value })} className="mt-1.5 h-10 w-full rounded-md border border-border-input bg-editor px-3 text-sm text-text-primary outline-none focus:border-accent-primary" /></label>
+                    <label className="block text-xs font-medium text-text-secondary">Inkflow credits to add<input type="number" min="1" max="10000000" step="1" required value={restockForm.credits} onChange={(event) => setRestockForm({ ...restockForm, credits: event.target.value })} className="mt-1.5 h-10 w-full rounded-md border border-border-input bg-editor px-3 text-sm text-text-primary outline-none focus:border-accent-primary" /></label>
                     <label className="block text-xs font-medium text-text-secondary">Restock note / reference<input type="text" maxLength="300" required value={restockForm.reason} onChange={(event) => setRestockForm({ ...restockForm, reason: event.target.value })} placeholder="Provider invoice or internal reference" className="mt-1.5 h-10 w-full rounded-md border border-border-input bg-editor px-3 text-sm text-text-primary outline-none focus:border-accent-primary" /></label>
                     <button type="submit" disabled={isSaving} className="min-h-9 rounded-md border border-border-input px-4 text-xs font-semibold text-text-primary hover:bg-accent-secondary disabled:opacity-50">Add to reserve</button>
                   </form>
@@ -273,7 +325,7 @@ const AdminDashboard = () => {
                 </div>
                 <div className="overflow-x-auto rounded-md border border-border-toolbar bg-modal">
                   <table className="w-full min-w-[760px] text-left text-xs">
-                    <thead className="border-b border-border-toolbar bg-accent-secondary/40 text-text-secondary"><tr><th className="px-3 py-3 font-medium">User</th><th className="px-3 py-3 font-medium">AI credits</th><th className="px-3 py-3 font-medium">Joined</th><th className="px-3 py-3 font-medium">Status</th><th className="px-3 py-3 text-right font-medium">Actions</th></tr></thead>
+                    <thead className="border-b border-border-toolbar bg-accent-secondary/40 text-text-secondary"><tr><th className="px-3 py-3 font-medium">User</th><th className="px-3 py-3 font-medium">Inkflow credits</th><th className="px-3 py-3 font-medium">Joined</th><th className="px-3 py-3 font-medium">Status</th><th className="px-3 py-3 text-right font-medium">Actions</th></tr></thead>
                     <tbody>
                       {users.map((account) => (
                         <tr key={account.id} className="border-b border-border-toolbar last:border-b-0">

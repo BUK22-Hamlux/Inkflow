@@ -3,6 +3,7 @@ const express = require("express");
 const authenticate = require("../middleware/auth");
 const prisma = require("../lib/prisma");
 const { ensureCreditRecords } = require("../lib/creditSettings");
+const { getPricingSnapshot, calculateRecommendedPriceKobo } = require("../lib/aiPricing");
 
 const router = express.Router();
 const secretKey = () => process.env.PAYSTACK_SECRET_KEY;
@@ -164,11 +165,18 @@ router.get("/balance", async (req, res) => {
 router.get("/config", async (req, res) => {
   try {
     const { settings, inventory } = await ensureCreditRecords();
+    const pricing = await getPricingSnapshot(prisma, settings);
     return res.json({
       pricePerCreditKobo: settings.pricePerCreditKobo,
       minimumCredits: settings.minimumCredits,
       maximumCredits: settings.maximumCredits,
       availableCredits: inventory.availableCredits,
+      weightedTokensPerCredit: settings.weightedTokensPerCredit,
+      outputTokenWeight: settings.outputTokenWeight,
+      recommendedPricePerCreditKobo: pricing.recommendedPricePerCreditKobo,
+      fxNgnPerUsd: pricing.fxNgnPerUsd,
+      fxRateUpdatedAt: pricing.fxRateUpdatedAt,
+      billingVersion: settings.billingVersion,
     });
   } catch (error) {
     console.error("AI credit purchase config lookup failed:", error.message);
@@ -179,8 +187,12 @@ router.get("/config", async (req, res) => {
 router.post("/initialize", async (req, res) => {
   const credits = req.body?.credits;
   const expectedPricePerCreditKobo = req.body?.expectedPricePerCreditKobo;
+  const expectedUserId = typeof req.body?.expectedUserId === "string" ? req.body.expectedUserId : null;
   if (!Number.isInteger(credits) || credits < 1) {
     return res.status(400).json({ error: "Enter a whole number of AI credits." });
+  }
+  if (expectedUserId && expectedUserId !== req.user.userId) {
+    return res.status(409).json({ error: "Your signed-in account changed. Please refresh and start checkout again." });
   }
   if (!secretKey()) return res.status(503).json({ error: "Paystack is not configured on the server." });
 
@@ -200,6 +212,16 @@ router.post("/initialize", async (req, res) => {
             maximumCredits: settings.maximumCredits,
             availableCredits: inventory.availableCredits,
           },
+        };
+      }
+      if (settings.billingVersion < 2) {
+        return { error: "The AI credit update is being prepared. Please try again later.", status: 503 };
+      }
+      const safePrice = calculateRecommendedPriceKobo(settings);
+      if (safePrice && settings.pricePerCreditKobo < safePrice) {
+        return {
+          error: `Credit pricing is being updated. Please try again after the administrator sets at least ₦${(safePrice / 100).toFixed(2)} per credit.`,
+          status: 503,
         };
       }
       if (Number.isInteger(expectedPricePerCreditKobo) && expectedPricePerCreditKobo !== settings.pricePerCreditKobo) {

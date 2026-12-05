@@ -5,6 +5,7 @@ const authenticate = require("../middleware/auth");
 const requireAdmin = require("../middleware/requireAdmin");
 const prisma = require("../lib/prisma");
 const { ensureCreditRecords } = require("../lib/creditSettings");
+const { getPricingSnapshot } = require("../lib/aiPricing");
 
 const router = express.Router();
 const MAX_ADJUSTMENT = 10000000;
@@ -37,12 +38,18 @@ router.use(authenticate, requireAdmin);
 router.get("/overview", async (req, res) => {
   try {
     const { settings, inventory } = await ensureCreditRecords();
-    const [userCount, activeUserCount, userCredits, successfulPayments, pendingPayments] = await Promise.all([
+    const [userCount, activeUserCount, userCredits, successfulPayments, pendingPayments, generationUsage, pricing] = await Promise.all([
       prisma.user.count({ where: { role: "user" } }),
       prisma.user.count({ where: { role: "user", disabledAt: null } }),
       prisma.user.aggregate({ where: { role: "user" }, _sum: { aiCredits: true } }),
       prisma.aiCreditPurchase.aggregate({ where: { status: "success" }, _sum: { amountKobo: true }, _count: true }),
       prisma.aiCreditPurchase.count({ where: { status: "pending" } }),
+      prisma.aiGeneration.aggregate({
+        where: { createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } },
+        _sum: { creditsUsed: true, providerCostKobo: true, inputTokens: true, outputTokens: true, thinkingTokens: true, toolUseTokens: true },
+        _count: true,
+      }),
+      getPricingSnapshot(prisma, settings),
     ]);
     return res.json({
       users: { total: userCount, active: activeUserCount, creditsHeld: userCredits._sum.aiCredits || 0 },
@@ -56,12 +63,66 @@ router.get("/overview", async (req, res) => {
         pricePerCreditKobo: settings.pricePerCreditKobo,
         minimumCredits: settings.minimumCredits,
         maximumCredits: settings.maximumCredits,
+        billingVersion: settings.billingVersion,
         updatedAt: settings.updatedAt,
+        ...pricing,
+      },
+      aiUsage30Days: {
+        generations: generationUsage._count,
+        creditsUsed: generationUsage._sum.creditsUsed || 0,
+        providerCostKobo: generationUsage._sum.providerCostKobo || 0,
+        inputTokens: generationUsage._sum.inputTokens || 0,
+        outputTokens: generationUsage._sum.outputTokens || 0,
       },
     });
   } catch (error) {
     console.error("Admin overview failed:", error.message);
     return res.status(500).json({ error: "Could not load the admin overview." });
+  }
+});
+
+router.get("/ai-usage", async (req, res) => {
+  const days = [7, 30, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 30;
+  const since = new Date();
+  since.setDate(since.getDate() - days + 1);
+  since.setHours(0, 0, 0, 0);
+  try {
+    const rows = await prisma.aiGeneration.findMany({
+      where: { createdAt: { gte: since } },
+      orderBy: { createdAt: "asc" },
+      take: 10000,
+      select: {
+        id: true, model: true, status: true, inputTokens: true, outputTokens: true,
+        thinkingTokens: true, toolUseTokens: true, creditsUsed: true, providerCostKobo: true, durationMs: true,
+        createdAt: true, user: { select: { email: true } },
+      },
+    });
+    const daily = new Map();
+    for (let offset = 0; offset < days; offset += 1) {
+      const day = new Date(since);
+      day.setDate(since.getDate() + offset);
+      daily.set(day.toISOString().slice(0, 10), { day: day.toISOString().slice(0, 10), generations: 0, creditsUsed: 0, providerCostKobo: 0 });
+    }
+    const totals = rows.reduce((sum, row) => {
+      const bucket = daily.get(row.createdAt.toISOString().slice(0, 10));
+      if (bucket) {
+        bucket.generations += 1;
+        bucket.creditsUsed += row.creditsUsed;
+        bucket.providerCostKobo += row.providerCostKobo;
+      }
+      sum.generations += 1;
+      sum.creditsUsed += row.creditsUsed;
+      sum.providerCostKobo += row.providerCostKobo;
+      sum.inputTokens += row.inputTokens;
+      sum.outputTokens += row.outputTokens;
+      sum.thinkingTokens += row.thinkingTokens;
+      sum.toolUseTokens += row.toolUseTokens;
+      return sum;
+    }, { generations: 0, creditsUsed: 0, providerCostKobo: 0, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, toolUseTokens: 0 });
+    return res.json({ days, totals, daily: [...daily.values()], recent: rows.slice(-50).reverse() });
+  } catch (error) {
+    console.error("Admin AI usage lookup failed:", error.message);
+    return res.status(500).json({ error: "Could not load AI usage data." });
   }
 });
 
@@ -106,6 +167,16 @@ router.put("/settings/credits", async (req, res) => {
   }
 
   try {
+    const { settings: currentSettings } = await ensureCreditRecords();
+    if (currentSettings.billingVersion < 2) {
+      return res.status(409).json({ error: "Run the one-time credit conversion before changing credit pricing." });
+    }
+    const pricing = await getPricingSnapshot(prisma, currentSettings);
+    if (pricing.recommendedPricePerCreditKobo && pricePerCreditKobo < pricing.recommendedPricePerCreditKobo) {
+      return res.status(400).json({
+        error: `Price is below the current cost-safe minimum of ₦${(pricing.recommendedPricePerCreditKobo / 100).toFixed(2)} per credit.`,
+      });
+    }
     const settings = await prisma.aiCreditSettings.upsert({
       where: { id: "global" },
       create: { id: "global", pricePerCreditKobo, minimumCredits, maximumCredits, updatedBy: req.user.userId },
