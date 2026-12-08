@@ -3,26 +3,56 @@ import { Check, Mic, MicOff } from "lucide-react";
 import toast from "react-hot-toast";
 import ModalShell from "./ModalShell";
 
+// The language used for voice typing.
+// Change this one line to test another language, for example "en-US" or "en-GB".
+const SPEECH_LANG = "en-NG";
+
+// Used only if the browser says it does not support SPEECH_LANG.
+// Set this to null to turn the retry off (useful when comparing languages in tests).
+const BACKUP_LANG = "en-US";
+
+// How many seconds to wait before showing the "nothing recognized yet" hint
+const NO_RESULT_HINT_SECONDS = 12;
+
 const getSpeechRecognition = () =>
   window.SpeechRecognition || window.webkitSpeechRecognition || null;
 
-const ERROR_MESSAGES = {
-  "not-allowed":
-    "Microphone access was blocked. Allow microphone access in your browser settings and try again.",
-  "service-not-allowed":
-    "The browser did not allow its speech recognition service to start.",
-  network:
-    "Speech recognition could not reach its service. Check your internet connection.",
-  "no-speech": "",
-  "language-not-supported":
-    "Speech recognition does not support the selected browser language.",
+// Android Chrome can repeat text in continuous mode, so it listens one phrase at a time there
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+
+const UNSUPPORTED_MESSAGE =
+  "This browser does not support voice typing. Try Google Chrome, Microsoft Edge, or a recent version of Firefox on a computer.";
+
+// Plain-language messages for each error the browser can report
+const getErrorMessage = (error) => {
+  switch (error) {
+    case "not-allowed":
+      return "Microphone access was blocked. Click the icon at the left of the address bar, allow the microphone, and try again.";
+    case "service-not-allowed":
+      return "The browser did not allow speech recognition. In Firefox, open Settings, then AI controls, and make sure Speech recognition is Available. Also allow the one-time download if Firefox asks.";
+    case "network":
+      return navigator.onLine
+        ? "The speech recognition service could not be reached. Try again in a moment."
+        : "You are offline. In Chrome, voice typing needs internet. Connect and try again, or type your text instead.";
+    case "audio-capture":
+      return "No microphone was found. Connect a microphone and try again.";
+    case "language-not-supported":
+      return "This browser does not support the selected speech language.";
+    default:
+      return `Speech recognition stopped (${error}). Try again, or use another browser.`;
+  }
 };
 
 const SpeechToTextModal = ({ editor, selection, onClose }) => {
   const recognitionRef = useRef(null);
   const beginRecognitionRef = useRef(null);
   const restartTimerRef = useRef(null);
+  const hintTimerRef = useRef(null);
   const shouldContinueRef = useRef(false);
+  const gotResultRef = useRef(false);
+  const startedAtRef = useRef(0);
+  const quickEndsRef = useRef(0);
+  const langRef = useRef(SPEECH_LANG);
   const transcriptRef = useRef("");
   const interimTranscriptRef = useRef("");
   const textareaRef = useRef(null);
@@ -30,6 +60,8 @@ const SpeechToTextModal = ({ editor, selection, onClose }) => {
   const [interimTranscript, setInterimTranscript] = useState("");
   const [isListening, setIsListening] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [hintMessage, setHintMessage] = useState("");
+  const [activeLang, setActiveLang] = useState(SPEECH_LANG);
 
   const updateTranscript = useCallback((value) => {
     transcriptRef.current = value;
@@ -38,7 +70,8 @@ const SpeechToTextModal = ({ editor, selection, onClose }) => {
 
   const preserveInterimTranscript = useCallback(() => {
     const partial = interimTranscriptRef.current.trim();
-    if (partial)
+    // Only add the leftover words if they are not already at the end of the text
+    if (partial && !transcriptRef.current.trim().endsWith(partial))
       updateTranscript(
         [transcriptRef.current.trim(), partial].filter(Boolean).join(" "),
       );
@@ -46,25 +79,40 @@ const SpeechToTextModal = ({ editor, selection, onClose }) => {
     setInterimTranscript("");
   }, [updateTranscript]);
 
+  // Stop everything and show an error message
+  const failWith = useCallback((message) => {
+    shouldContinueRef.current = false;
+    window.clearTimeout(restartTimerRef.current);
+    window.clearTimeout(hintTimerRef.current);
+    setIsListening(false);
+    setInterimTranscript("");
+    setHintMessage("");
+    setErrorMessage(message);
+  }, []);
+
   const beginRecognition = useCallback(() => {
-    if (!shouldContinueRef.current || !navigator.onLine) return;
+    if (!shouldContinueRef.current) return;
     const SpeechRecognition = getSpeechRecognition();
     if (!SpeechRecognition) {
-      shouldContinueRef.current = false;
-      setIsListening(false);
-      setErrorMessage(
-        "This browser does not support voice typing. Try a supported browser such as Chrome or Edge.",
-      );
+      failWith(UNSUPPORTED_MESSAGE);
       return;
     }
 
     const sessionBase = transcriptRef.current.trim();
     const recognition = new SpeechRecognition();
-    recognition.lang = "en-NG";
-    recognition.continuous = true;
+    recognition.lang = langRef.current;
+    recognition.continuous = !IS_ANDROID;
     recognition.interimResults = true;
+
     recognition.onstart = () => setIsListening(true);
+
     recognition.onresult = (event) => {
+      // Words were recognized, so the "nothing yet" hint is no longer needed
+      gotResultRef.current = true;
+      quickEndsRef.current = 0;
+      window.clearTimeout(hintTimerRef.current);
+      setHintMessage("");
+
       let finalText = "";
       let interimText = "";
       for (let index = 0; index < event.results.length; index += 1) {
@@ -79,38 +127,60 @@ const SpeechToTextModal = ({ editor, selection, onClose }) => {
       interimTranscriptRef.current = interimText;
       setInterimTranscript(interimText);
     };
+
     recognition.onerror = (event) => {
+      // These two are normal and need no message
       if (event.error === "aborted" || event.error === "no-speech") return;
-      shouldContinueRef.current = false;
-      setIsListening(false);
-      setInterimTranscript("");
-      setErrorMessage(
-        ERROR_MESSAGES[event.error] ||
-          `Speech recognition stopped: ${event.error}.`,
-      );
+
+      // The browser does not support our language: try the backup language once.
+      // onend will restart listening with the new language.
+      if (
+        event.error === "language-not-supported" &&
+        BACKUP_LANG &&
+        langRef.current !== BACKUP_LANG
+      ) {
+        langRef.current = BACKUP_LANG;
+        setActiveLang(BACKUP_LANG);
+        return;
+      }
+
+      failWith(getErrorMessage(event.error));
     };
+
     recognition.onend = () => {
       preserveInterimTranscript();
-      if (!shouldContinueRef.current || !navigator.onLine) {
+      if (!shouldContinueRef.current) {
         setIsListening(false);
         return;
       }
+
+      // If it ends almost at once, 3 times in a row, stop instead of looping forever
+      if (Date.now() - startedAtRef.current < 1500) quickEndsRef.current += 1;
+      else quickEndsRef.current = 0;
+      if (quickEndsRef.current >= 3) {
+        failWith(
+          "Speech recognition keeps stopping right after it starts. Check your microphone and browser speech settings, or try another browser.",
+        );
+        return;
+      }
+
       restartTimerRef.current = window.setTimeout(
         () => beginRecognitionRef.current?.(),
         250,
       );
     };
+
     recognitionRef.current = recognition;
+    startedAtRef.current = Date.now();
     try {
       recognition.start();
     } catch {
-      shouldContinueRef.current = false;
-      setIsListening(false);
-      setErrorMessage(
-        "Speech recognition could not restart. Press Start listening to try again.",
+      failWith(
+        "Speech recognition could not start. Press Start listening to try again.",
       );
     }
-  }, [preserveInterimTranscript, updateTranscript]);
+  }, [failWith, preserveInterimTranscript, updateTranscript]);
+
   useEffect(() => {
     beginRecognitionRef.current = beginRecognition;
   }, [beginRecognition]);
@@ -118,24 +188,36 @@ const SpeechToTextModal = ({ editor, selection, onClose }) => {
   const stopListening = () => {
     shouldContinueRef.current = false;
     window.clearTimeout(restartTimerRef.current);
+    window.clearTimeout(hintTimerRef.current);
     recognitionRef.current?.stop();
     setIsListening(false);
+    setHintMessage("");
   };
 
   const startListening = () => {
-    if (!navigator.onLine) {
-      setErrorMessage("Connect to the internet before starting voice typing.");
-      return;
-    }
     if (!getSpeechRecognition()) {
-      setErrorMessage(
-        "This browser does not support voice typing. Try a supported browser such as Chrome or Edge.",
-      );
+      setErrorMessage(UNSUPPORTED_MESSAGE);
       return;
     }
     setErrorMessage("");
+    setHintMessage("");
     setInterimTranscript("");
+    langRef.current = SPEECH_LANG;
+    setActiveLang(SPEECH_LANG);
+    gotResultRef.current = false;
+    quickEndsRef.current = 0;
     shouldContinueRef.current = true;
+
+    // If nothing is recognized for a while, show a helpful hint
+    window.clearTimeout(hintTimerRef.current);
+    hintTimerRef.current = window.setTimeout(() => {
+      if (shouldContinueRef.current && !gotResultRef.current) {
+        setHintMessage(
+          "Still no speech recognized. Speak close to the microphone. On a slow computer, on-device recognition can take a long time to start.",
+        );
+      }
+    }, NO_RESULT_HINT_SECONDS * 1000);
+
     beginRecognition();
   };
 
@@ -165,27 +247,13 @@ const SpeechToTextModal = ({ editor, selection, onClose }) => {
     return () => {
       window.clearTimeout(focusTimer);
       window.clearTimeout(restartTimerRef.current);
+      window.clearTimeout(hintTimerRef.current);
       document.removeEventListener("keydown", onKeyDown);
       shouldContinueRef.current = false;
       recognitionRef.current?.abort();
       previousFocus?.focus?.();
     };
-  }, [preserveInterimTranscript]);
-
-  useEffect(() => {
-    const handleOffline = () => {
-      shouldContinueRef.current = false;
-      window.clearTimeout(restartTimerRef.current);
-      recognitionRef.current?.abort();
-      setIsListening(false);
-      preserveInterimTranscript();
-      setErrorMessage(
-        "The internet connection was lost. Listening stopped; your recognized text is still here.",
-      );
-    };
-    window.addEventListener("offline", handleOffline);
-    return () => window.removeEventListener("offline", handleOffline);
-  }, [preserveInterimTranscript]);
+  }, []);
 
   const insertTranscript = () => {
     const text = transcript.trim();
@@ -239,6 +307,7 @@ const SpeechToTextModal = ({ editor, selection, onClose }) => {
             ? "Listening. Pauses will not stop dictation."
             : "Not listening"}
         </span>
+        <span className="text-xs text-text-muted">Language: {activeLang}</span>
       </div>
       <label
         htmlFor="voice-transcript"
@@ -270,10 +339,16 @@ const SpeechToTextModal = ({ editor, selection, onClose }) => {
         {interimTranscript ? `Recognizing: ${interimTranscript}` : ""}
       </p>
       <p className="mt-2 text-xs text-text-muted">
-        Voice typing needs an internet connection. Your browser may send audio
-        to its speech recognition service; transcription is not available
-        offline in this mode.
+        Whether voice typing needs internet depends on your browser. In Chrome
+        the audio is sent to an online service. Some browsers, such as recent
+        versions of Firefox, can recognize speech on your device after a
+        one-time download.
       </p>
+      {hintMessage && (
+        <p className="mt-3 text-sm text-text-secondary" role="status">
+          {hintMessage}
+        </p>
+      )}
       {errorMessage && (
         <p className="mt-3 text-sm text-red-600" role="alert">
           {errorMessage}

@@ -11,6 +11,8 @@ import AdminLoginPage from "./pages/AdminLoginPage";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { verifyAiCreditPayment } from "./lib/api";
 import toast from "react-hot-toast";
+import PwaInstallPrompt from "./components/UI/PwaInstallPrompt";
+import PwaUpdatePrompt from "./components/UI/PwaUpdatePrompt";
 
 const pendingPaymentKey = (userId) => `inkflow_pending_ai_purchase:${userId}`;
 const pendingPaymentOwnerKey = (reference) => `inkflow_ai_purchase_owner:${reference}`;
@@ -124,20 +126,23 @@ const AppContent = () => {
     };
   }, [userId, updateUser]);
 
-  if (pathname.startsWith("/admin")) {
-    return (
+  const page = pathname.startsWith("/admin")
+    ? (pathname === "/admin/login" ? <AdminLoginPage /> : <AdminRoute user={user} />)
+    : (
       <>
-        <AppToaster />
-        {pathname === "/admin/login" ? <AdminLoginPage /> : <AdminRoute user={user} />}
+        {appState === "welcome" && (user ? <AccountDashboard /> : <WelcomePage />)}
+        {(appState === "editing" || appState === "focusMode") && <EditorPage />}
       </>
     );
-  }
 
   return (
     <>
       <AppToaster />
-      {appState === "welcome" && (user ? <AccountDashboard /> : <WelcomePage />)}
-      {(appState === "editing" || appState === "focusMode") && <EditorPage />}
+      <div className="pwa-prompts">
+        <PwaInstallPrompt />
+        <PwaUpdatePrompt />
+      </div>
+      {page}
     </>
   );
 };
